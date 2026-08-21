@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AppHeader } from './AppHeader';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { toast } from 'react-hot-toast';
 import useWebSocket from 'react-use-websocket';
@@ -8,13 +9,17 @@ import { ConfigFilesPanel } from './ConfigFilesPanel';
 import { ConnectionPanel } from './ConnectionPanel';
 import { Graph } from './Graph';
 import { getInitialConfig } from './helper';
+import { SaCampaignPanel } from './SaCampaignPanel';
 import { SeriesPanel } from './SeriesPanel';
+import { transducerConfig } from './transducerConfig';
 import { TxRxConfigPanel } from './TxRxConfig';
+import { createEmptyTxRxRfStore, updateTxRxRfStore } from './txRxRfStore';
 import { USConfigPanel } from './UsConfig';
 import type { DataFrame, Status, TxRxConfig, UsConfig, WulpusConfig } from './websocket-types';
 
 export const LOCAL_KEY = 'wulpus-config-v1';
-export const CHANNEL_SIZE = 8;
+export const CHANNEL_SIZE = transducerConfig.activeRxElementIndices.length;
+const SA_ELEMENT_COUNT = 8;
 
 function App() {
   const queryClient = useQueryClient();
@@ -36,6 +41,7 @@ function App() {
 
   const [bmodeBuffer, setBmodeBuffer] = useState<number[][]>(Array.from({ length: CHANNEL_SIZE }, () => []));
   const [peaksPerChannel, setPeaksPerChannel] = useState<number[][]>(Array.from({ length: CHANNEL_SIZE }, () => []));
+  const [txRxRfStore, setTxRxRfStore] = useState(() => createEmptyTxRxRfStore(SA_ELEMENT_COUNT));
 
   // WulpusConfig state
   const [txRxConfigs, setTxRxConfigs] = useState<TxRxConfig[]>(getInitialConfig().tx_rx_config);
@@ -65,6 +71,9 @@ function App() {
     }
   }, [effectiveConfig, saveConfigToLocalStorage])
 
+  useEffect(() => {
+    setTxRxRfStore(createEmptyTxRxRfStore(SA_ELEMENT_COUNT));
+  }, [selectedWulpusId, txRxConfigs]);
 
   useEffect(() => {
     if (lastJsonMessage) {
@@ -94,6 +103,7 @@ function App() {
         if (deviceId === selectedWulpusId) {
           // Update B-mode buffer for the first/primary device
           const rx_channel = dataFrame.measurement.rx;
+          const tx_channel = dataFrame.measurement.tx;
           const new_data = dataFrame.measurement.data.slice();
           setBmodeBuffer(prev => {
             const next = [...prev];
@@ -103,6 +113,10 @@ function App() {
             }
             return next;
           });
+
+          setTxRxRfStore((prev) =>
+            updateTxRxRfStore(prev, tx_channel ?? [], rx_channel ?? [], new_data)
+          );
 
           if (Array.isArray(dataFrame.peaks)) {
             setPeaksPerChannel(prev => {
@@ -142,12 +156,7 @@ function App() {
 
   return (
     <div className="min-h-screen bg-gray-50 text-gray-900">
-      <div className="border-b bg-white">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-between">
-          <h1 className="text-lg font-semibold">Wulpus Dashboard</h1>
-          <a href="/data" className="text-sm text-blue-600 hover:underline">Recorded logs</a>
-        </div>
-      </div>
+      <AppHeader />
       <main className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-3 grid grid-cols-1 lg:grid-cols-3 gap-3">
         <section className="lg:col-span-1 space-y-3">
           <div className="bg-white rounded-lg shadow">
@@ -155,7 +164,19 @@ function App() {
           </div>
 
           <div className="bg-white rounded-lg shadow">
-            <SeriesPanel effectiveConfig={effectiveConfig} disabled={(primaryStatus?.status ?? 0) !== 2} seriesStatus={primaryStatus?.series} />
+            <SeriesPanel
+              effectiveConfig={effectiveConfig}
+              disabled={(primaryStatus?.status ?? 0) !== 2 || !!primaryStatus?.sa_campaign?.active}
+              seriesStatus={primaryStatus?.series}
+            />
+          </div>
+
+          <div className="bg-white rounded-lg shadow">
+            <SaCampaignPanel
+              effectiveConfig={effectiveConfig}
+              disabled={(primaryStatus?.status ?? 0) !== 2 || !!primaryStatus?.series?.active}
+              saCampaignStatus={primaryStatus?.sa_campaign}
+            />
           </div>
 
           <div className="bg-white rounded-lg shadow">
@@ -193,11 +214,17 @@ function App() {
                 </select>
               )}
             </div>
-            <Graph dataFrame={selectedDataFrame} bmodeBuffer={bmodeBuffer} peaksPerChannel={peaksPerChannel} usConfig={usConfig} />
+            <Graph
+              dataFrame={selectedDataFrame}
+              bmodeBuffer={bmodeBuffer}
+              txRxRfStore={txRxRfStore}
+              peaksPerChannel={peaksPerChannel}
+              usConfig={usConfig}
+            />
           </div>
 
           <div className="bg-white rounded-lg shadow">
-            <TxRxConfigPanel txRxConfigs={txRxConfigs} setTxRxConfigs={setTxRxConfigs} />
+            <TxRxConfigPanel txRxConfigs={txRxConfigs} setTxRxConfigs={setTxRxConfigs} usConfig={usConfig} />
           </div>
 
           <div className="bg-white rounded-lg shadow">

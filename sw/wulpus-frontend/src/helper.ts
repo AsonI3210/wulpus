@@ -99,6 +99,50 @@ export function bandpassFIR(data: number[], fs: number, lowHz: number, highHz: n
   return tmp2.reverse();
 }
 
+/** Hann-windowed sinusoid spanning approximately numPulses cycles (ideal TX pulse). */
+export function idealPulse(fs: number, pulseFreq: number, numPulses: number): number[] {
+  if (fs <= 0 || pulseFreq <= 0 || numPulses <= 0) return [1];
+  let n = Math.max(3, Math.round(numPulses * fs / pulseFreq));
+  if (n % 2 === 0) n += 1;
+  const pulse = new Array<number>(n);
+  let energy = 0;
+  for (let i = 0; i < n; i++) {
+    const t = i / fs;
+    const hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (n - 1)));
+    pulse[i] = Math.sin(2 * Math.PI * pulseFreq * t) * hann;
+    energy += pulse[i] * pulse[i];
+  }
+  const norm = Math.sqrt(energy);
+  if (norm > 0) {
+    for (let i = 0; i < n; i++) pulse[i] /= norm;
+  }
+  return pulse;
+}
+
+/** Direct matched filter: correlate RF with the ideal TX pulse (mode "same"). */
+export function matchedFilterIdealPulse(
+  data: number[],
+  fs: number,
+  pulseFreq: number,
+  numPulses: number,
+): number[] {
+  const pulse = idealPulse(fs, pulseFreq, numPulses);
+  const n = data.length;
+  const m = pulse.length;
+  const out = new Array<number>(n).fill(0);
+  // Correlate with pulse: out[i] = sum_k data[i+k] * pulse[k], centered like numpy mode="same"
+  const half = Math.floor((m - 1) / 2);
+  for (let i = 0; i < n; i++) {
+    let acc = 0;
+    for (let k = 0; k < m; k++) {
+      const idx = i - half + k;
+      if (idx >= 0 && idx < n) acc += data[idx] * pulse[k];
+    }
+    out[i] = acc;
+  }
+  return out;
+}
+
 export function hilbertEnvelope(data: number[], nTaps = 101) {
   // approximate analytic signal via FIR Hilbert transformer
   if (nTaps % 2 === 0) nTaps += 1; // ensure odd
@@ -134,6 +178,83 @@ export function hilbertEnvelope(data: number[], nTaps = 101) {
   return out;
 }
 
+function nextPow2(n: number): number {
+  let p = 1;
+  while (p < n) p <<= 1;
+  return p;
+}
+
+/** In-place radix-2 Cooley–Tukey FFT on interleaved [re0, im0, re1, im1, ...]. Length must be power of 2. */
+function fftRadix2(re: number[], im: number[]): void {
+  const n = re.length;
+  // bit reversal
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      const tr = re[i]; re[i] = re[j]; re[j] = tr;
+      const ti = im[i]; im[i] = im[j]; im[j] = ti;
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wlenRe = Math.cos(ang);
+    const wlenIm = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let wRe = 1;
+      let wIm = 0;
+      for (let j = 0; j < len / 2; j++) {
+        const uRe = re[i + j];
+        const uIm = im[i + j];
+        const vRe = re[i + j + len / 2] * wRe - im[i + j + len / 2] * wIm;
+        const vIm = re[i + j + len / 2] * wIm + im[i + j + len / 2] * wRe;
+        re[i + j] = uRe + vRe;
+        im[i + j] = uIm + vIm;
+        re[i + j + len / 2] = uRe - vRe;
+        im[i + j + len / 2] = uIm - vIm;
+        const nextWRe = wRe * wlenRe - wIm * wlenIm;
+        wIm = wRe * wlenIm + wIm * wlenRe;
+        wRe = nextWRe;
+      }
+    }
+  }
+}
+
+/**
+ * One-sided magnitude spectrum in dB.
+ * Hann window + zero-pad to next power of 2, then rFFT magnitudes.
+ */
+export function magnitudeSpectrumDb(
+  data: number[],
+  fs: number,
+): { fHz: number[]; magDb: number[] } {
+  const fHz: number[] = [];
+  const magDb: number[] = [];
+  if (!data.length || fs <= 0) return { fHz, magDb };
+
+  const n0 = data.length;
+  const n = nextPow2(n0);
+  const re = new Array<number>(n).fill(0);
+  const im = new Array<number>(n).fill(0);
+  // Hann window on original samples, then zero-pad
+  for (let i = 0; i < n0; i++) {
+    const hann = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (n0 - 1 || 1)));
+    re[i] = data[i] * hann;
+  }
+  fftRadix2(re, im);
+
+  const half = Math.floor(n / 2);
+  const eps = 1e-12;
+  // Scale so DC/Nyquist are not double-counted oddly; use 2/n0 for one-sided (except DC/Nyquist)
+  for (let k = 0; k <= half; k++) {
+    const mag = Math.hypot(re[k], im[k]) / n0;
+    const oneSided = k === 0 || k === half ? mag : 2 * mag;
+    fHz.push((k * fs) / n);
+    magDb.push(20 * Math.log10(oneSided + eps));
+  }
+  return { fHz, magDb };
+}
 
 export async function toggleFullscreen(plotContainerRef: React.RefObject<HTMLDivElement | null>) {
   const el = plotContainerRef.current;

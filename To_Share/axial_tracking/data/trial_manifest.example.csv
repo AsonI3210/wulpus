@@ -1,0 +1,4 @@
+trial_id,data_path,track_method,volume_ml,tube_position,angle_deg,repeat
+trial_01,path/to/recording.zip,peak,5,center,0,1
+trial_02,path/to/recording2.zip,xcorr,10,end_A,,2
+trial_03,path/to/recording3.zip,,15,end_B,,3

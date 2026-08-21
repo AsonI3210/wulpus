@@ -16,12 +16,26 @@ export function ConnectionPanel(props: { effectiveConfig: WulpusConfig, status: 
     const refreshConnections = useCallback(async () => {
         setIsRefreshing(true);
         toast('scanning...', { icon: <span className="material-symbols-rounded">bluetooth</span> });
-        const list = await getBTHConnections();
-        setIsRefreshing(false);
-        setConnections(list);
-        const justPosts: string[] = list.map(item => item.device);
-        if (selectedConnection && !justPosts.includes(selectedConnection)) {
-            setSelectedConnection("");
+        try {
+            const list = await getBTHConnections();
+            setConnections(list);
+            const justPosts: string[] = list.map(item => item.device);
+            if (selectedConnection && !justPosts.includes(selectedConnection)) {
+                setSelectedConnection("");
+            }
+            if (list.length === 0) {
+                toast.error(
+                    'No devices found. For direct BLE: power on the probe and enable PC Bluetooth. ' +
+                    'For USB dongle: plug in the dongle and look for a COM port (not the probe name).',
+                    { duration: 6000 }
+                );
+            }
+        } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            toast.error(`Device scan failed: ${msg}. Is the backend running (python -m wulpus.main)?`);
+            setConnections([]);
+        } finally {
+            setIsRefreshing(false);
         }
     }, [selectedConnection]);
 

@@ -1,5 +1,7 @@
 <img src="docs/images/wulpus_main.png" alt="WULPUS main" width="100%"/>
 
+> **This fork** uses branch `lab-handoff`, based on upstream **v1.1.3** (not current `main` / v1.2.3). It adds the lab GUI (Offline viewer, SA 64-pair campaign) under `sw/` and MATLAB analysis under `To_Share/`.
+
 # WULPUS v1.2.2
 ## Wearable Ultra Low-Power Ultrasound
 
@@ -35,8 +37,8 @@ This repository has the following folders:
     - source code for the nRF52832 MCU of the WULPUS probe, located at `fw/nrf52/ble_peripheral/US_probe_nRF52_firmware`
     - source code for the nRF52840 USB dongle, located at `fw/nrf52/peripheral/US_probe_dongle_firmware`
     - source code for the MSP430 ultrasound MCU, located at `fw/msp430`
-- `sw`, containing the Python code for the WULPUS Graphical User Interface
- 
+- `sw`, containing the Python/React code for the WULPUS Graphical User Interface (lab Offline viewer and SA campaign included on this fork)
+- `To_Share`, containing MATLAB analysis for 8-channel A-mode tracking and 64-pair SA B-mode (see `To_Share/README.md`)
 - `hw`, containing the CAD source files for 
     - WULPUS Acquisition PCB (located at `hw/wulpus_acquisition_pcb`)
     - WULPUS High-Voltage PCB (located at `hw/wulpus_hv_pcb`)

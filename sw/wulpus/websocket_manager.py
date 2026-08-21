@@ -12,6 +12,7 @@ from wulpus.helper import PassByRef
 from wulpus.series import SeriesConfig
 
 if TYPE_CHECKING:
+    from wulpus.sa_campaign import SaCampaignConfig
     from wulpus.wulpus import Wulpus
 
 
@@ -91,13 +92,30 @@ class WebsocketManager:
     async def broadcast_json(self, message):
         # Ensure message is JSON serializable (handles pydantic models, numpy types, etc.)
         payload = jsonable_encoder(message)
-        for connection in self.active_connections:
+        dead: list[WebSocket] = []
+        for connection in list(self.active_connections):
             try:
+                if connection.application_state != WebSocketState.CONNECTED:
+                    dead.append(connection)
+                    continue
                 await connection.send_json(payload)
-            except (RuntimeError, WebSocketDisconnect):  # Client disconnected
+            except (RuntimeError, WebSocketDisconnect, AssertionError):
+                dead.append(connection)
+            except Exception:
+                # Keep acquisition alive even if a client is wedged.
+                dead.append(connection)
+        for connection in dead:
+            try:
                 self.disconnect(connection)
+            except ValueError:
+                pass
 
-    async def task_send_status(self, websocket: WebSocket, series_info: PassByRef[Optional[SeriesConfig]]):
+    async def task_send_status(
+        self,
+        websocket: WebSocket,
+        series_info: PassByRef[Optional[SeriesConfig]],
+        sa_campaign_info: PassByRef[Optional["SaCampaignConfig"]] = None,
+    ):
         old_status: Union[list[dict[str, Any]], None] = None
         try:
             while websocket.application_state == WebSocketState.CONNECTED:
@@ -107,20 +125,38 @@ class WebsocketManager:
                     status = {**status, "wulpus_id": w.wulpus_id}
                     if series_info.value:
                         status = {**status, "series": series_info.value}
+                    if sa_campaign_info and sa_campaign_info.value:
+                        status = {
+                            **status,
+                            "sa_campaign": sa_campaign_info.value.to_status(),
+                        }
                     statuses.append(status)
                 if statuses != old_status:
-                    await websocket.send_json(jsonable_encoder(statuses))
+                    try:
+                        await websocket.send_json(jsonable_encoder(statuses))
+                    except (RuntimeError, WebSocketDisconnect, AssertionError):
+                        return
                 old_status = statuses
                 await asyncio.sleep(0.05)
-        except (RuntimeError, WebSocketDisconnect):  # Client disconnected
+        except (RuntimeError, WebSocketDisconnect, AssertionError):
             return
 
     async def task_broadcast_data(self, new_measurement_event: asyncio.Event):
+        # Live plot cannot keep up with very short meas_period (e.g. 20 ms → 50 Hz
+        # plus wavelet processing). Cap UI updates; all frames are still recorded.
+        min_ui_interval_s = 0.1  # ≤10 Hz to the browser
+        last_sent = 0.0
         while True:
             await new_measurement_event.wait()
             new_measurement_event.clear()
-            await self.send_data()
-
+            now = asyncio.get_running_loop().time()
+            if now - last_sent < min_ui_interval_s:
+                continue
+            last_sent = now
+            try:
+                await self.send_data()
+            except Exception as e:
+                print(f"Warning: live UI broadcast failed: {e}")
     async def send_data(self):
         for w in self.wulpus:
             data = w.get_latest_frame()

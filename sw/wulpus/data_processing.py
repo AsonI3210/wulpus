@@ -62,7 +62,9 @@ class MeasurementProcessor:
         self.reset()
 
     def process_measurement(self, measurement: Measurement, config: WulpusConfig) -> HTTPMeasurementResponse:
-        series = pd.Series(measurement['data'])
+        # Ensure writable contiguous memory for downstream wavelet routines.
+        data = np.array(measurement['data'], dtype=np.float64, copy=True)
+        series = pd.Series(data)
 
         series_ups = self._upsample(series, self.config.upsamplingFactor)
         t_ups = series_ups.index.to_numpy()
@@ -100,11 +102,12 @@ class MeasurementProcessor:
         return pywt.waverec(coeffs_keep, wavelet)
 
     def _wavelet_transform(self, series: pd.Series, config: WulpusConfig, wavelet: str = 'db4', select_level: Optional[int] = None) -> np.ndarray:
+        arr = np.array(series.to_numpy(), dtype=np.float64, copy=True)
         max_useful_level = pywt.dwt_max_level(
-            data_len=series.size, filter_len=wavelet)
-        coeffs = pywt.wavedec(series, wavelet, level=max_useful_level)
+            data_len=arr.size, filter_len=wavelet)
+        coeffs = pywt.wavedec(arr, wavelet, level=max_useful_level)
         sigma = np.median(np.abs(coeffs[-1])) / 0.6745
-        threshold = sigma * np.sqrt(2 * np.log(len(series)))
+        threshold = sigma * np.sqrt(2 * np.log(arr.size))
         denoised = [pywt.threshold(c, threshold, mode="soft") for c in coeffs]
         denoised_signal = pywt.waverec(denoised, wavelet)
         if select_level is not None:

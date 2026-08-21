@@ -40,6 +40,22 @@ def check_if_filereq_is_legitimate(req_name: str, system_dir: str, allowed_endin
     return path
 
 
+def check_session_id_legitimate(session_id: str, measurements_dir: str) -> str:
+    """Validate SA session folder name and return its absolute path."""
+    if (
+        os.path.sep in session_id
+        or (os.path.altsep and os.path.altsep in session_id)
+        or ".." in session_id
+        or len(session_id) > 100
+        or not session_id.startswith("SA_")
+    ):
+        raise HTTPException(status_code=400, detail="Invalid session id")
+    path = os.path.join(measurements_dir, session_id)
+    if not os.path.isdir(path):
+        raise HTTPException(status_code=404, detail="Session not found")
+    return path
+
+
 def zip_to_dataframe(path: str, ignore_first_frames: int = 0) -> Tuple[pd.DataFrame, WulpusConfig]:
     """
     Returns df: DataFrame with log; config: WulpusConfig object

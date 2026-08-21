@@ -1,0 +1,7 @@
+out/
+out_simple/
+out_localize/
+pitch_c_sweep/
+axial_tracking/data/*
+!axial_tracking/data/trial_manifest.example.csv
+**.asv

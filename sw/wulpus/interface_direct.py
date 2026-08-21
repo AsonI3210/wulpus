@@ -7,7 +7,7 @@ import time
 import numpy as np
 
 from bleak import BleakClient, BleakScanner, BLEDevice
-from bleak.exc import BleakError
+from bleak.exc import BleakBluetoothNotAvailableError, BleakError
 from serial.tools.list_ports_common import ListPortInfo
 from typing import TYPE_CHECKING
 from .interface import DongleInterface, ConnectionType, ConnectionOption
@@ -18,7 +18,58 @@ if TYPE_CHECKING:
 NUS_SERVICE_UUID = "6E400001-B5A3-F393-E0A9-E50E24DCCA9E"
 NUS_RX_CHAR_UUID = "6E400002-B5A3-F393-E0A9-E50E24DCCA9E"  # From PC to Wulpus
 NUS_TX_CHAR_UUID = "6E400003-B5A3-F393-E0A9-E50E24DCCA9E"  # From Wulpus to PC
-WULPUS_NAME_PATTERN = re.compile(r"WULPUS_PROBE_\d+")
+WULPUS_NAME_PATTERN = re.compile(r"WULPUS_PROBE_\d+", re.IGNORECASE)
+# Short form of Nordic UART Service — probe advertises this even when the name is missing.
+NUS_SERVICE_UUID_SHORT = "6e400001"
+# Windows often needs a longer scan; names may arrive only in scan responses.
+BLE_SCAN_TIMEOUT_S = 12.0
+
+
+def _adv_service_uuids(adv_data: object | None) -> list[str]:
+    if adv_data is None:
+        return []
+    uuids = getattr(adv_data, "service_uuids", None) or []
+    return [str(u).lower() for u in uuids]
+
+
+def _has_nus_service(adv_data: object | None) -> bool:
+    return any(NUS_SERVICE_UUID_SHORT in u.replace("-", "") for u in _adv_service_uuids(adv_data))
+
+
+def _resolve_ble_name(device: BLEDevice, adv_data: object | None) -> str | None:
+    """Best-effort local name (device.name is often None on Windows until scan response)."""
+    name = device.name
+    if name and name not in ("Unknown", "None"):
+        return name
+    if adv_data is not None:
+        local_name = getattr(adv_data, "local_name", None)
+        if local_name:
+            return str(local_name)
+    metadata = getattr(device, "metadata", None)
+    if isinstance(metadata, dict):
+        for key in ("local_name", "name"):
+            if metadata.get(key):
+                return str(metadata[key])
+    return None
+
+
+def _is_wulpus_ble_name(name: str | None) -> bool:
+    if not name:
+        return False
+    if WULPUS_NAME_PATTERN.fullmatch(name):
+        return True
+    # Allow slightly non-standard firmware names while still excluding random devices.
+    return name.upper().startswith("WULPUS_PROBE")
+
+
+def _is_wulpus_device(device: BLEDevice, adv_data: object | None) -> tuple[bool, str]:
+    """Return (is_match, display_name)."""
+    name = _resolve_ble_name(device, adv_data)
+    if _is_wulpus_ble_name(name):
+        return True, name or str(device.address)
+    if _has_nus_service(adv_data):
+        return True, name or f"WULPUS (NUS) @ {device.address}"
+    return False, ""
 
 
 class WulpusDongleDirect(DongleInterface):
@@ -42,18 +93,93 @@ class WulpusDongleDirect(DongleInterface):
         Returns:
             list[dict[str, object]]: A list of dicts with keys "device", "description" and "type" (ConnectionType).
         """
+        import sys
+
+        scan_kwargs: dict = {}
+        if sys.platform == "win32":
+            # Passive scan on Windows often leaves device.name unset (see bleak #1717).
+            scan_kwargs["scanning_mode"] = "active"
+
         try:
-            devices = await BleakScanner.discover()
-            devices = [
-                d for d in devices if d.name and WULPUS_NAME_PATTERN.fullmatch(d.name)]
-            self._devices = sorted(devices, key=lambda d: d.name)
+            matched: list[tuple[BLEDevice, str]] = []
+            seen: set[str] = set()
+
+            entries_list: list[tuple[str, tuple[BLEDevice, object | None]]] = []
+            try:
+                discovered = await BleakScanner.discover(
+                    timeout=BLE_SCAN_TIMEOUT_S,
+                    return_adv=True,
+                    **scan_kwargs,
+                )
+                entries_list = list(discovered.items())
+            except TypeError:
+                # Older bleak without return_adv
+                devices = await BleakScanner.discover(
+                    timeout=BLE_SCAN_TIMEOUT_S, **scan_kwargs
+                )
+                entries_list = [(d.address, (d, None)) for d in devices]
+
+            total_ble_count = len(entries_list)
+            for _address, (device, adv_data) in entries_list:
+                is_match, display_name = _is_wulpus_device(device, adv_data)
+                if not is_match:
+                    continue
+                addr = str(device.address)
+                if addr in seen:
+                    continue
+                seen.add(addr)
+                matched.append((device, display_name))
+
+            # Service-UUID filter can find the probe when the OS omits names in advertisements.
+            if not matched:
+                try:
+                    nus_only = await BleakScanner.discover(
+                        timeout=BLE_SCAN_TIMEOUT_S,
+                        return_adv=True,
+                        service_uuids=[NUS_SERVICE_UUID],
+                        **scan_kwargs,
+                    )
+                    for _address, (device, adv_data) in nus_only.items():
+                        addr = str(device.address)
+                        if addr in seen:
+                            continue
+                        seen.add(addr)
+                        name = _resolve_ble_name(device, adv_data)
+                        matched.append(
+                            (device, name or f"WULPUS (NUS) @ {addr}"))
+                except TypeError:
+                    pass
+
+            matched.sort(key=lambda pair: pair[1])
+            self._devices = [device for device, _name in matched]
+
+            if not matched:
+                print(
+                    "BLE scan finished: no WULPUS probe found "
+                    f"({total_ble_count} BLE devices seen, none matched WULPUS).\n"
+                    "  • Power-cycle the probe, then scan within ~3 minutes "
+                    "(firmware advertises only ~180 s after power-on).\n"
+                    "  • If the USB dongle is plugged in or paired to the probe, "
+                    "use the COM port in the list instead of BLE.\n"
+                    "  • Disconnect the probe from phones/tablets/other PCs.\n"
+                    "  • Expected BLE name: WULPUS_PROBE_0 (see fw/.../us_defines.h)."
+                )
+
             return [
-                {"device": str(d.address), "description": str(
-                    d.name), "type": ConnectionType.BLE}
-                for d in self._devices
+                {
+                    "device": str(device.address),
+                    "description": str(name),
+                    "type": ConnectionType.BLE.value,
+                }
+                for device, name in matched
             ]
-        except (OSError, BleakError):
-            print("Error during Bluetooth discovery - Adapter probably disabled")
+        except BleakBluetoothNotAvailableError:
+            print(
+                "Bluetooth is turned off or unavailable. Enable Bluetooth in Windows settings and retry."
+            )
+            return []
+        except (OSError, BleakError) as e:
+            print("Error during Bluetooth discovery:", e)
             return []
 
     async def connect(self, device: Optional[ListPortInfo] = None, device_str: Optional[str] = None) -> bool:
@@ -138,7 +264,13 @@ class WulpusDongleDirect(DongleInterface):
             return False
 
         try:
-            await self._bleak_client.write_gatt_char(NUS_RX_CHAR_UUID, conf_bytes_pack)
+            # NUS RX is typically write-without-response; try that first for reliability on Windows.
+            try:
+                await self._bleak_client.write_gatt_char(
+                    NUS_RX_CHAR_UUID, conf_bytes_pack, response=False)
+            except TypeError:
+                await self._bleak_client.write_gatt_char(NUS_RX_CHAR_UUID, conf_bytes_pack)
+            print(f"BLE config written ({len(conf_bytes_pack)} bytes)")
             return True
         except BleakError as e:
             print("Error while trying to send config to BLE device:", e)
@@ -148,13 +280,12 @@ class WulpusDongleDirect(DongleInterface):
         """
         Receives and processes data from the Wulpus device.
 
-        The function assembles a complete data frame from incoming BLE packets.
-        A frame is composed of 4 packets, totaling 804 bytes.
-        - The first packet is 202 bytes, with the first byte being a start-of-frame marker (0xFF).
-          The last byte of this packet is ignored.
-        - The following three packets are each 201 bytes.
+        Firmware sends one US frame as 4 NUS notifications (202 + 201 + 201 + 201).
+        On some Windows BLE stacks those chunks are split/coalesced, so we assemble a
+        byte stream and extract 804-byte frames starting at 0xFF rather than requiring
+        exact notification sizes.
 
-        The assembled 804-byte frame has the following structure:
+        Frame layout (804 bytes):
         - 1-byte start of frame marker (0xFF)
         - 1-byte tx_rx_id
         - 2-byte acquisition number (little-endian)
@@ -168,58 +299,81 @@ class WulpusDongleDirect(DongleInterface):
             print("Error: Data queue not initialized.")
             return None, None, None
 
-        frame_buffer = bytearray()
+        # Stream buffer handles both classic 201/202 packets and fragmented/coalesced ones.
+        stream = bytearray()
+        FRAME_LEN = 804
+        notify_count = 0
+        byte_count = 0
+        last_diag = time.perf_counter()
+        size_hist: dict[int, int] = {}
 
         while wulpus.get_acquisition_running():
             try:
-                # Wait for data with a timeout to allow checking the acquisition_running flag
-                data = await asyncio.wait_for(self._data_queue.get(), timeout=0.1)
+                data = await asyncio.wait_for(self._data_queue.get(), timeout=0.5)
             except asyncio.TimeoutError:
+                now = time.perf_counter()
+                if now - last_diag >= 2.0:
+                    sizes = ", ".join(
+                        f"{sz}B×{n}" for sz, n in sorted(size_hist.items())[:8]
+                    ) or "none"
+                    print(
+                        f"BLE waiting for frames: notifications={notify_count}, "
+                        f"bytes={byte_count}, stream={len(stream)}, sizes=[{sizes}]"
+                    )
+                    last_diag = now
                 continue
 
-            # Start of a new frame
+            notify_count += 1
+            byte_count += len(data)
+            size_hist[len(data)] = size_hist.get(len(data), 0) + 1
+
+            # Preserve legacy handling: first firmware packet is 202 bytes with a junk tail byte.
             if len(data) == 202 and data[0] == 0xFF:
-                if len(frame_buffer) > 0:
+                stream.extend(data[:201])
+            else:
+                stream.extend(data)
+
+            # Extract as many complete frames as possible from the stream.
+            while True:
+                sof = stream.find(b"\xff")
+                if sof < 0:
+                    # Keep a little tail in case SOF was split across notifications.
+                    if len(stream) > 3:
+                        del stream[:-3]
+                    break
+                if sof > 0:
+                    del stream[:sof]
+                if len(stream) < FRAME_LEN:
+                    break
+
+                frame = bytes(stream[:FRAME_LEN])
+                del stream[:FRAME_LEN]
+
+                tx_rx_id = frame[1]
+                acq_nr = int.from_bytes(frame[2:4], "little")
+                rf_arr = np.frombuffer(frame[4:], dtype="<i2")
+
+                if len(rf_arr) != acq_length:
                     print(
-                        f"Warning: Incomplete frame discarded ({len(frame_buffer)} bytes)")
-                # The first packet is 202 bytes, but we discard the last byte which is likely garbage due to a firmware bug.
-                frame_buffer = bytearray(data[:201])
-                continue
+                        f"Warning: Malformed frame (data length {len(rf_arr)}, "
+                        f"expected {acq_length}). Discarding."
+                    )
+                    continue
 
-            # Subsequent packets of the current frame
-            if frame_buffer and len(data) == 201:
-                frame_buffer.extend(data)
-
-            # A full frame has been received
-            if len(frame_buffer) == 804:
-                # Frame structure: [0xFF, tx_rx_id, acq_nr_L, acq_nr_H, data...]
-                tx_rx_id = frame_buffer[1]
-                acq_nr = int.from_bytes(frame_buffer[2:4], 'little')
-                # The actual RF data starts after the 4-byte header
-                rf_arr = np.frombuffer(frame_buffer[4:], dtype='<i2')
-
-                # Verify data length
-                if len(rf_arr) == acq_length:
-                    now = time.perf_counter()
-                    if self._last_frame_time is not None:
-                        dt_ms = (now - self._last_frame_time) * 1000.0
-                        dt_str = f"{dt_ms:.1f} ms"
-                    else:
-                        dt_str = "n/a"
-                    self._last_frame_time = now
-                    if acq_nr % 100 == 0:
-                        print(
-                            f"state of frames: acq_nr={acq_nr}, tx_rx_id={tx_rx_id}, dt={dt_str} (to prev. one)")
-                    return rf_arr, acq_nr, tx_rx_id
+                now = time.perf_counter()
+                if self._last_frame_time is not None:
+                    dt_ms = (now - self._last_frame_time) * 1000.0
+                    dt_str = f"{dt_ms:.1f} ms"
                 else:
+                    dt_str = "n/a"
+                self._last_frame_time = now
+                if acq_nr % 100 == 0 or acq_nr < 5:
+                    absmax = int(np.max(np.abs(rf_arr))) if len(rf_arr) else 0
                     print(
-                        f"Warning: Malformed frame received (data length {len(rf_arr)}, expected {acq_length}). Discarding.")
-                    # Reset buffer if data is malformed
-                    frame_buffer = bytearray()
-            elif len(frame_buffer) > 804:
-                print(
-                    f"Warning: Oversized frame discarded ({len(frame_buffer)} bytes)")
-                frame_buffer = bytearray()
+                        f"state of frames: acq_nr={acq_nr}, tx_rx_id={tx_rx_id}, "
+                        f"dt={dt_str}, absmax={absmax}"
+                    )
+                return rf_arr, acq_nr, tx_rx_id
 
         return None, None, None
 

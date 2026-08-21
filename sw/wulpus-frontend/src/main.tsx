@@ -10,10 +10,12 @@ import { RouterProvider } from "react-router/dom";
 import App from './App.tsx';
 import './index.css';
 import { LogsPage } from './LogsPage';
+import { PlaybackPage } from './playback/PlaybackPage';
 
 const router = createBrowserRouter([
   { path: '/', element: <App /> },
   { path: '/data', element: <LogsPage /> },
+  { path: '/playback', element: <PlaybackPage /> },
 ])
 
 const queryClient = new QueryClient()

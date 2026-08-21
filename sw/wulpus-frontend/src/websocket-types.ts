@@ -41,6 +41,17 @@ export type SeriesStatus = {
     progress_count?: number;
 }
 
+export type SaCampaignStatus = {
+    active: boolean;
+    session_id: string;
+    interval_seconds: number;
+    progress_count: number;
+    total_pairs: number;
+    current_tx?: number | null;
+    current_rx?: number | null;
+    error?: string | null;
+}
+
 export type Status = {
     mock?: boolean;
     status: number; // 0.., maps to backend Status enum
@@ -50,6 +61,7 @@ export type Status = {
     tx_rx_config: TxRxConfig[] | null;
     progress: number; // 0..1
     series?: SeriesStatus;
+    sa_campaign?: SaCampaignStatus;
     wulpus_id?: number;
 };
 

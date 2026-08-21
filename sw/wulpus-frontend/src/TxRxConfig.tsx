@@ -1,9 +1,20 @@
 import { CHANNEL_SIZE } from "./App";
 import { MultiNumField } from "./MultiNumField";
-import type { TxRxConfig } from './websocket-types';
+import { buildSaPairConfig } from './saPresets';
+import type { TxRxConfig, UsConfig } from './websocket-types';
 
-export function TxRxConfigPanel(props: { txRxConfigs: TxRxConfig[], setTxRxConfigs: React.Dispatch<React.SetStateAction<TxRxConfig[]>> }) {
-    const { txRxConfigs, setTxRxConfigs } = props;
+export function TxRxConfigPanel(props: {
+    txRxConfigs: TxRxConfig[];
+    setTxRxConfigs: React.Dispatch<React.SetStateAction<TxRxConfig[]>>;
+    usConfig?: UsConfig;
+}) {
+    const { txRxConfigs, setTxRxConfigs, usConfig } = props;
+
+    function previewPair00() {
+        if (!usConfig) return;
+        const conf = buildSaPairConfig(0, 0, usConfig);
+        setTxRxConfigs(conf.tx_rx_config);
+    }
 
     function updateTxRx<K extends keyof TxRxConfig>(idx: number, field: K, value: TxRxConfig[K]) {
         setTxRxConfigs((prev) => prev.map((c, i) => i === idx ? { ...c, [field]: value } : c));
@@ -20,7 +31,18 @@ export function TxRxConfigPanel(props: { txRxConfigs: TxRxConfig[], setTxRxConfi
 
     return (
         <div className="p-4 space-y-3">
-            <h2 className="font-medium">TX/RX Configurations</h2>
+            <div className="flex items-center justify-between gap-2">
+                <h2 className="font-medium">TX/RX Configurations</h2>
+                {usConfig && (
+                    <button
+                        type="button"
+                        onClick={previewPair00}
+                        className="text-sm text-blue-600 hover:underline"
+                    >
+                        Preview SA pair TX0/RX0
+                    </button>
+                )}
+            </div>
             <div className="space-y-4">
                 {txRxConfigs.map((cfg, idx) => (
                     <div key={idx} className="border rounded p-3">

@@ -42,7 +42,7 @@ class WulpusDongleUsb(DongleInterface):
         self._ports = sorted(ports)
         return [
             {"device": str(p.device), "description": str(
-                p.description), "type": ConnectionType.SERIAL}
+                p.description), "type": ConnectionType.SERIAL.value}
             for p in self._ports
         ]
 
